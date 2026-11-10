@@ -699,3 +699,174 @@ func TestDefaultBaseURLIsTheProductionHost(t *testing.T) {
 		t.Fatalf("default base URL = %q, want https://auth.u2secured.com", defaultBaseURL)
 	}
 }
+
+// TestRequestPush_ServiceAndSourceIP verifies that Service and SourceIP are
+// included in the request body when set, and absent when empty.
+func TestRequestPush_ServiceAndSourceIP(t *testing.T) {
+	var receivedBody map[string]interface{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewDecoder(r.Body).Decode(&receivedBody)
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{
+			"approval_id": "apr_test",
+			"status":      "pending",
+			"expires_at":  "2026-06-01T12:00:00Z",
+		})
+	}))
+	defer srv.Close()
+
+	c := newTestClient(srv)
+
+	// Test with both fields set
+	_, err := c.RequestPush("user@example.com", "Test login", &PushOptions{
+		Service:  "ssh",
+		SourceIP: "192.168.1.1",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if receivedBody["service"] != "ssh" {
+		t.Errorf("service not forwarded: got %v, want ssh", receivedBody["service"])
+	}
+	if receivedBody["source_ip"] != "192.168.1.1" {
+		t.Errorf("source_ip not forwarded: got %v, want 192.168.1.1", receivedBody["source_ip"])
+	}
+
+	// Test with both fields empty
+	receivedBody = nil
+	_, err = c.RequestPush("user@example.com", "Test login", &PushOptions{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if _, ok := receivedBody["service"]; ok {
+		t.Errorf("service should be omitted when empty, but was present: %v", receivedBody["service"])
+	}
+	if _, ok := receivedBody["source_ip"]; ok {
+		t.Errorf("source_ip should be omitted when empty, but was present: %v", receivedBody["source_ip"])
+	}
+
+	// Test with only service set
+	receivedBody = nil
+	_, err = c.RequestPush("user@example.com", "Test login", &PushOptions{
+		Service: "linux",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if receivedBody["service"] != "linux" {
+		t.Errorf("service not forwarded: got %v, want linux", receivedBody["service"])
+	}
+	if _, ok := receivedBody["source_ip"]; ok {
+		t.Errorf("source_ip should be omitted when empty, but was present: %v", receivedBody["source_ip"])
+	}
+
+	// Test with only source_ip set
+	receivedBody = nil
+	_, err = c.RequestPush("user@example.com", "Test login", &PushOptions{
+		SourceIP: "10.0.0.1",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if _, ok := receivedBody["service"]; ok {
+		t.Errorf("service should be omitted when empty, but was present: %v", receivedBody["service"])
+	}
+	if receivedBody["source_ip"] != "10.0.0.1" {
+		t.Errorf("source_ip not forwarded: got %v, want 10.0.0.1", receivedBody["source_ip"])
+	}
+}
+
+func signInLogServer(t *testing.T, check func(r *http.Request), status int, body string) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/sdk/sign-in-log" {
+			t.Errorf("request = %s %s", r.Method, r.URL.Path)
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer rka_testkey" {
+			t.Errorf("Authorization = %q", got)
+		}
+		if check != nil {
+			check(r)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+}
+
+func TestListSignInLog_DecodesFleetAndPushRows(t *testing.T) {
+	srv := signInLogServer(t, nil, 200, `{"items":[
+{"id":"s1","occurred_at":"2026-11-01T10:00:00Z","received_at":"2026-11-01T10:00:05Z","user_identifier":"alice","local_login":"alice","kind":"machine","origin":"machine_report","method":"totp","outcome":"allowed","reason":null,"city":"Leeds","region":"England","country":"GB","new_country":true,"source_ip":"203.0.113.9","machine_id":"m1","machine_name":"web-1","service":"sshd","context":"login","approval_id":"ap1","seq":42,"gap_count":3,"clock_skew_seconds":-7},
+{"id":"s2","occurred_at":"2026-11-01T09:00:00Z","received_at":"2026-11-01T09:00:01Z","user_identifier":null,"local_login":null,"kind":"push","origin":null,"method":null,"outcome":"approved","reason":null,"city":null,"region":null,"country":null,"new_country":false,"source_ip":null,"machine_id":null,"machine_name":null,"service":null,"context":null,"approval_id":null,"seq":null,"gap_count":null,"clock_skew_seconds":null}
+],"next_cursor":"abc","has_more":true}`)
+	defer srv.Close()
+
+	page, err := newTestClient(srv).ListSignInLog(0, "")
+	if err != nil {
+		t.Fatalf("ListSignInLog: %v", err)
+	}
+	if !page.HasMore || page.NextCursor != "abc" || len(page.Items) != 2 {
+		t.Fatalf("page = %+v", page)
+	}
+	f := page.Items[0]
+	if f.ID != "s1" || f.Kind != "machine" || !f.NewCountry || f.OccurredAt.IsZero() || f.ReceivedAt.IsZero() {
+		t.Errorf("fleet row = %+v", f)
+	}
+	if f.City == nil || *f.City != "Leeds" || f.MachineID == nil || *f.MachineID != "m1" {
+		t.Errorf("fleet strings = %+v", f)
+	}
+	if f.Seq == nil || *f.Seq != 42 || f.GapCount == nil || *f.GapCount != 3 || f.ClockSkewSeconds == nil || *f.ClockSkewSeconds != -7 {
+		t.Errorf("fleet numbers = %+v", f)
+	}
+	p := page.Items[1]
+	if p.City != nil || p.MachineID != nil || p.UserIdentifier != nil || p.Seq != nil || p.GapCount != nil || p.ClockSkewSeconds != nil || p.ApprovalID != nil {
+		t.Errorf("push row nulls not preserved: %+v", p)
+	}
+}
+
+func TestListSignInLog_OmitsUnsetLimitAndCursor(t *testing.T) {
+	for _, limit := range []int{0, -1} {
+		srv := signInLogServer(t, func(r *http.Request) {
+			if r.URL.RawQuery != "" {
+				t.Errorf("limit=%d: query = %q, want empty", limit, r.URL.RawQuery)
+			}
+		}, 200, `{"items":[],"next_cursor":"","has_more":false}`)
+		if _, err := newTestClient(srv).ListSignInLog(limit, ""); err != nil {
+			t.Fatalf("ListSignInLog: %v", err)
+		}
+		srv.Close()
+	}
+}
+
+func TestListSignInLog_SendsLimitAndEncodesCursor(t *testing.T) {
+	const cur = "a+b/c=&d e"
+	srv := signInLogServer(t, func(r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("limit") != "250" || q.Get("cursor") != cur {
+			t.Errorf("query = %q", r.URL.RawQuery)
+		}
+		if r.URL.RawQuery != "cursor=a%2Bb%2Fc%3D%26d+e&limit=250" {
+			t.Errorf("raw query not encoded: %q", r.URL.RawQuery)
+		}
+	}, 200, `{"items":[],"next_cursor":"","has_more":false}`)
+	defer srv.Close()
+	if _, err := newTestClient(srv).ListSignInLog(250, cur); err != nil {
+		t.Fatalf("ListSignInLog: %v", err)
+	}
+}
+
+func TestListSignInLog_ErrorCodes(t *testing.T) {
+	cases := []struct {
+		status int
+		code   string
+	}{{400, "INVALID_CURSOR"}, {403, "MACHINE_KEY_NOT_ALLOWED"}}
+	for _, tc := range cases {
+		srv := signInLogServer(t, nil, tc.status, `{"error":{"code":"`+tc.code+`","message":"x"}}`)
+		_, err := newTestClient(srv).ListSignInLog(0, "bad")
+		srv.Close()
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) || apiErr.Code != tc.code {
+			t.Errorf("%s: err = %v", tc.code, err)
+		}
+	}
+}

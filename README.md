@@ -106,6 +106,38 @@ for {
 }
 ```
 
+### Sign-in log
+
+```go
+func (c *Client) ListSignInLog(limit int, cursor string) (*SignInLogPage, error)
+```
+
+Calls `GET /api/v1/sdk/sign-in-log`. Returns a `SignInLogPage` (`Items`, `NextCursor`, `HasMore`), oldest first. `limit` defaults to 500 on the server (max 1000); `limit <= 0` is omitted, as is an empty `cursor`. Returns an `*APIError` with Code `"INVALID_CURSOR"` for a malformed cursor, or `"MACHINE_KEY_NOT_ALLOWED"` if called with a machine key — use an app key. Nullable columns on `SignInLogEvent` are pointers (`nil` when absent, e.g. fleet fields on a push row).
+
+#### Export the sign-in log
+
+Pull the log on a schedule: load your saved cursor, call `ListSignInLog`, persist `NextCursor`, and repeat while `HasMore` is true.
+
+```go
+cursor := loadCursor() // "" on the first run
+for {
+	page, err := client.ListSignInLog(1000, cursor)
+	if err != nil {
+		return err
+	}
+	for _, ev := range page.Items {
+		store(ev)
+	}
+	cursor = page.NextCursor
+	saveCursor(cursor)
+	if !page.HasMore {
+		break
+	}
+}
+```
+
+Notes: rows are served about 30 seconds after they are recorded, so a fresh sign-in may not appear immediately. An expired push and its machine report both appear as separate rows; they are related by `ApprovalID`.
+
 ### Linked approvals
 
 "Linked approvals" is link-then-push: a user links their phone to *your* account once (via a

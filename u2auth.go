@@ -106,6 +106,12 @@ type PushOptions struct {
 	// request returns *APIError with Code "IDEMPOTENCY_KEY_REUSED"; one longer
 	// than 255 characters returns Code "INVALID_IDEMPOTENCY_KEY".
 	IdempotencyKey string `json:"-"`
+	// Service is the name of the service requesting authentication.
+	// Recorded only for keys bound to a registered machine; ignored otherwise.
+	Service string `json:"service,omitempty"`
+	// SourceIP is the IP address of the client requesting authentication.
+	// Recorded only for keys bound to a registered machine; ignored otherwise.
+	SourceIP string `json:"source_ip,omitempty"`
 }
 
 // VerifyTOTP verifies a TOTP code against a shared secret.
@@ -133,6 +139,12 @@ func (c *Client) RequestPush(userIdentifier, context string, opts *PushOptions) 
 		}
 		if opts.TTL > 0 {
 			body["ttl"] = opts.TTL
+		}
+		if opts.Service != "" {
+			body["service"] = opts.Service
+		}
+		if opts.SourceIP != "" {
+			body["source_ip"] = opts.SourceIP
 		}
 	}
 	var headers map[string]string
@@ -227,6 +239,45 @@ type EnrolmentPage struct {
 type EnrolmentEventPage struct {
 	Items      []EnrolmentEvent `json:"items"`
 	NextCursor string           `json:"next_cursor"`
+}
+
+// SignInLogEvent is one row of the app's sign-in log: a push or TOTP
+// approval, or a fleet machine's sign-in report (or a gap marker). Nullable
+// fields are pointers so "absent" is distinguishable from an empty value.
+// OccurredAt is when the sign-in happened; ReceivedAt is when U2 recorded it.
+type SignInLogEvent struct {
+	ID               string    `json:"id"`
+	OccurredAt       time.Time `json:"occurred_at"`
+	ReceivedAt       time.Time `json:"received_at"`
+	UserIdentifier   *string   `json:"user_identifier"`
+	LocalLogin       *string   `json:"local_login"`
+	Kind             string    `json:"kind"` // push | totp | machine | gap
+	Origin           *string   `json:"origin"`
+	Method           *string   `json:"method"`
+	Outcome          string    `json:"outcome"`
+	Reason           *string   `json:"reason"`
+	City             *string   `json:"city"`
+	Region           *string   `json:"region"`
+	Country          *string   `json:"country"`
+	NewCountry       bool      `json:"new_country"`
+	SourceIP         *string   `json:"source_ip"`
+	MachineID        *string   `json:"machine_id"`
+	MachineName      *string   `json:"machine_name"`
+	Service          *string   `json:"service"`
+	Context          *string   `json:"context"`
+	ApprovalID       *string   `json:"approval_id"`
+	Seq              *int64    `json:"seq"`
+	GapCount         *int      `json:"gap_count"`
+	ClockSkewSeconds *int      `json:"clock_skew_seconds"`
+}
+
+// SignInLogPage is one page of ListSignInLog results, oldest first.
+// NextCursor is always set; persist it and pass it back to resume. HasMore
+// reports whether another page is waiting.
+type SignInLogPage struct {
+	Items      []SignInLogEvent `json:"items"`
+	NextCursor string           `json:"next_cursor"`
+	HasMore    bool             `json:"has_more"`
 }
 
 // ListEnrolmentsOptions are optional parameters for ListEnrolments. Cursor is
@@ -336,6 +387,32 @@ func (c *Client) ListEnrolmentEvents(enrolmentID string, limit int, cursor strin
 		path += "?" + q.Encode()
 	}
 	var result EnrolmentEventPage
+	if err := c.get(path, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// ListSignInLog pulls this app's sign-in log, oldest first, for export.
+// Cursor is opaque; pass the previous page's NextCursor back verbatim to
+// resume. Limit <= 0 is treated as unset and omitted from the query (the
+// server default is 500, max 1000), same as an empty Cursor. Rows are served
+// about 30 seconds after they are recorded.
+// Returns an *APIError with Code "INVALID_CURSOR" if Cursor is malformed, or
+// "MACHINE_KEY_NOT_ALLOWED" if called with a machine key — use an app key.
+func (c *Client) ListSignInLog(limit int, cursor string) (*SignInLogPage, error) {
+	q := url.Values{}
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	if cursor != "" {
+		q.Set("cursor", cursor)
+	}
+	path := "/api/v1/sdk/sign-in-log"
+	if len(q) > 0 {
+		path += "?" + q.Encode()
+	}
+	var result SignInLogPage
 	if err := c.get(path, &result); err != nil {
 		return nil, err
 	}
