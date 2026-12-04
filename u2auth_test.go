@@ -700,6 +700,60 @@ func TestDefaultBaseURLIsTheProductionHost(t *testing.T) {
 	}
 }
 
+// TestRequestPush_EndUserIP verifies end_user_ip is sent when set and
+// omitted otherwise: absent, the server falls back to the connecting address.
+func TestRequestPush_EndUserIP(t *testing.T) {
+	var receivedBody map[string]interface{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedBody = nil
+		json.NewDecoder(r.Body).Decode(&receivedBody)
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{"approval_id": "apr_test", "status": "pending"})
+	}))
+	defer srv.Close()
+	c := newTestClient(srv)
+
+	if _, err := c.RequestPush("user@example.com", "Login", &PushOptions{EndUserIP: "203.0.113.42"}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if receivedBody["end_user_ip"] != "203.0.113.42" {
+		t.Errorf("end_user_ip = %v, want 203.0.113.42", receivedBody["end_user_ip"])
+	}
+
+	if _, err := c.RequestPush("user@example.com", "Login", &PushOptions{}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if v, ok := receivedBody["end_user_ip"]; ok {
+		t.Errorf("end_user_ip should be omitted when empty, got %v", v)
+	}
+
+	if _, err := c.RequestPush("user@example.com", "Login", nil); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if v, ok := receivedBody["end_user_ip"]; ok {
+		t.Errorf("end_user_ip should be omitted with nil opts, got %v", v)
+	}
+}
+
+func TestRequestPush_InvalidEndUserIPIsAnAPIError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(`{"error":{"code":"INVALID_END_USER_IP","message":"bad ip"}}`))
+	}))
+	defer srv.Close()
+	c := newTestClient(srv)
+
+	_, err := c.RequestPush("user@example.com", "Login", &PushOptions{EndUserIP: "nope"})
+	apiErr, ok := err.(*APIError)
+	if !ok {
+		t.Fatalf("err = %v (%T), want *APIError", err, err)
+	}
+	if apiErr.StatusCode != http.StatusBadRequest || apiErr.Code != "INVALID_END_USER_IP" {
+		t.Errorf("got %d %q, want 400 INVALID_END_USER_IP", apiErr.StatusCode, apiErr.Code)
+	}
+}
+
 // TestRequestPush_ServiceAndSourceIP verifies that Service and SourceIP are
 // included in the request body when set, and absent when empty.
 func TestRequestPush_ServiceAndSourceIP(t *testing.T) {
@@ -867,6 +921,37 @@ func TestListSignInLog_ErrorCodes(t *testing.T) {
 		var apiErr *APIError
 		if !errors.As(err, &apiErr) || apiErr.Code != tc.code {
 			t.Errorf("%s: err = %v", tc.code, err)
+		}
+	}
+}
+
+// TestRequestPush_WorkAccountFields verifies that TenantID and DisplayName
+// travel as tenant_id and display_name, and are omitted when empty.
+func TestRequestPush_WorkAccountFields(t *testing.T) {
+	var receivedBody map[string]interface{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedBody = nil
+		json.NewDecoder(r.Body).Decode(&receivedBody)
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{"approval_id": "apr_test", "status": "pending", "expires_at": "2026-06-01T12:00:00Z"})
+	}))
+	defer srv.Close()
+	c := NewClient("rka_test", &ClientOptions{BaseURL: srv.URL})
+
+	if _, err := c.RequestPush("entra:0b7d3f7e-0000-4000-8000-000000000001", "Windows sign-in", &PushOptions{
+		TenantID: "72f988bf-86f1-41af-91ab-2d7cd011db47", DisplayName: "alice@contoso.com",
+	}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if receivedBody["tenant_id"] != "72f988bf-86f1-41af-91ab-2d7cd011db47" || receivedBody["display_name"] != "alice@contoso.com" {
+		t.Fatalf("work fields not forwarded: %v", receivedBody)
+	}
+	if _, err := c.RequestPush("alice", "Windows sign-in", &PushOptions{}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	for _, k := range []string{"tenant_id", "display_name"} {
+		if _, ok := receivedBody[k]; ok {
+			t.Errorf("%s should be omitted when empty: %v", k, receivedBody)
 		}
 	}
 }

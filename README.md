@@ -53,7 +53,7 @@ Calls `POST /api/v1/sdk/totp/verify`. Returns `VerifyResult{Valid bool}`.
 func (c *Client) RequestPush(userIdentifier, context string, opts *PushOptions) (*PushResult, error)
 ```
 
-Calls `POST /api/v1/sdk/push/request`. `PushOptions` fields: `WebhookURL`, `TTL` (seconds), `IdempotencyKey`.
+Calls `POST /api/v1/sdk/push/request`. `PushOptions` fields: `WebhookURL`, `TTL` (seconds), `IdempotencyKey`, `EndUserIP`.
 Returns `PushResult{ApprovalID, Status, ExpiresAt}`.
 
 `userIdentifier` matching is case-sensitive and otherwise unnormalised — it's your own key into
@@ -262,6 +262,24 @@ load mints a new one.
 
 Reusing a live key for a different request raises `*APIError` with code `IDEMPOTENCY_KEY_REUSED`; a key over
 255 characters raises `INVALID_IDEMPOTENCY_KEY`.
+
+### Where the sign-in came from: `EndUserIP`
+
+Set `EndUserIP` to the address of the person signing in, as your server saw it,
+for the new-country risk check (`new_country` and the new-country policy). Leave
+it empty and the check sees your server's address instead, as it did before this
+option existed. It is sent as `end_user_ip` only when set.
+
+```go
+// net/http: RemoteAddr is the connecting client ("host:port" is accepted).
+push, err := client.RequestPush(userID, "Login from Chrome",
+    &u2auth.PushOptions{EndUserIP: r.RemoteAddr})
+```
+
+Pass the real client IP. Behind a load balancer or reverse proxy, take the
+address your trusted proxy configuration resolves, never a raw
+`X-Forwarded-For` header — the browser can set that to anything. A value that
+is not an IPv4/IPv6 address returns `*APIError` with code `INVALID_END_USER_IP`.
 
 ## Verifying webhooks
 

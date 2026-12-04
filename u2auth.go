@@ -112,6 +112,24 @@ type PushOptions struct {
 	// SourceIP is the IP address of the client requesting authentication.
 	// Recorded only for keys bound to a registered machine; ignored otherwise.
 	SourceIP string `json:"source_ip,omitempty"`
+	// EndUserIP is the IP address of the person signing in, as YOUR server
+	// saw it. It feeds the new-country risk check (the new_country flag and
+	// the new-country policy); without it the check sees your server's
+	// address. Sent as end_user_ip, and only when set. Unlike SourceIP it is
+	// read for every key, not only machine-bound ones.
+	//
+	// Pass the real client IP: r.RemoteAddr (a host:port form is accepted),
+	// or behind your own load balancer/reverse proxy the address your trusted
+	// proxy configuration resolves — never a raw X-Forwarded-For header, which
+	// the browser can set to anything. A value that is not an IPv4/IPv6
+	// address returns *APIError with Code "INVALID_END_USER_IP".
+	EndUserIP string `json:"end_user_ip,omitempty"`
+	// TenantID is the Microsoft Entra tenant of the PC, sent with an
+	// "entra:<oid>" work-account identifier from a registered Windows machine.
+	TenantID string `json:"tenant_id,omitempty"`
+	// DisplayName is the work account's sign-in name (CORP\alice or a UPN),
+	// recorded beside an "entra:"/"ad:" identifier from a registered machine.
+	DisplayName string `json:"display_name,omitempty"`
 }
 
 // VerifyTOTP verifies a TOTP code against a shared secret.
@@ -145,6 +163,15 @@ func (c *Client) RequestPush(userIdentifier, context string, opts *PushOptions) 
 		}
 		if opts.SourceIP != "" {
 			body["source_ip"] = opts.SourceIP
+		}
+		if opts.EndUserIP != "" {
+			body["end_user_ip"] = opts.EndUserIP
+		}
+		if opts.TenantID != "" {
+			body["tenant_id"] = opts.TenantID
+		}
+		if opts.DisplayName != "" {
+			body["display_name"] = opts.DisplayName
 		}
 	}
 	var headers map[string]string
